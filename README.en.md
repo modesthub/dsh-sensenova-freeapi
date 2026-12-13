@@ -8,7 +8,7 @@ dsh-sensenova-freeapi is an unofficial **DeepSeek Harness** (DSH) LLM provider p
   <img src="./docs/lockup.png" alt="DeepSeek Harness × SenseNova" width="720">
 </p>
 
-![release](https://img.shields.io/badge/status-0.6.0-3fb950)
+![release](https://img.shields.io/badge/status-0.6.1-3fb950)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 ---
@@ -39,13 +39,13 @@ https://github.com/modesthub/dsh-sensenova-freeapi
 ```
 
 3. Confirm, then **restart DSH**
-4. The **plugin detail page** shows the installed version (this README ships with **v0.6.0**)
+4. The **plugin detail page** shows the installed version (this README ships with **v0.6.1**)
 
 ### Updating
 
 - Re-enter the same URL in the plugin install dialog (or uninstall and reinstall)
 - **Restart DSH** afterwards; the version number on the plugin detail page is the simplest confirmation
-- To pin a version, append a tag: `https://github.com/modesthub/dsh-sensenova-freeapi#v0.6.0`
+- To pin a version, append a tag: `https://github.com/modesthub/dsh-sensenova-freeapi#v0.6.1`
 
 ### Command line (alternative)
 
@@ -380,6 +380,7 @@ Oldest → newest.
 - 🚀 **v0.5.0**: **rotation rewritten** — account-by-account cycling with 4 keys per group plus group pacing, replacing the running/blocked dual-list state machine; brand-new console panel (draggable key grid, Smart group, Smart group gap, Preview, 429 round budget); **vision aid merged** (three tools + drag bridge, sharing the key pool); live request flashing; key import/export reworked.
 - 🔧 **v0.5.1**: added `sensenova-6.8-flash` and `glm-5.3` (thinking always on, efforts limited to low/high/max); `glm-5.2` and `deepseek-v4-flash` stay registered (retired models are kept until a later cleanup). Full README rewrite (new rotation / console panel / merged vision / AIMD warning / no model recommendations) and removal of the dual-list state-machine diagram.
 - 🧩 **v0.6.0: adapted to DSH 0.3.0-rc.1** — `assertUsableApiKey` was removed from `dsh-llm` by an upgrade guide, so it is now a local implementation calling `dsh-credentials.normalizeApiKey`; added `engines.dsh: ^0.3.0-rc.1` and `0.3.0` dependency ranges; the image request target now carries `maxImageBytes`/`imageTargetBytes` (**a text-only test cannot catch this; image requests fail without it**); devDeps gained `dsh-agent`/`dsh-attachment`; plugin-owned failure codes are typed properly and `tsc` is clean.
+- 🩹 **v0.6.1: fixes installation through pnpm** — `peerDependencies` is now empty and `engines.dsh` alone gates the version. After the peer ranges moved to `>=0.3.0-rc.1`, pnpm satisfied them by installing the whole `@deepseek-ai/dsh-*` set inside the plugin's own `node_modules`; the DSH loader `stat`s that directory and Windows returns `EPERM`, so **the whole plugin fails to import** (both the models and the settings panel disappear).
 
 ---
 
