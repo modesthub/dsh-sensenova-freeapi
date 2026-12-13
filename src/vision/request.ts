@@ -259,7 +259,6 @@ export async function runVisionChain(options: {
   const visionLabel = visionLabelOf(options.taskType);
   const apiBase = runtime.apiBase();
   const queueMs = runtime.queueTimeoutMs();
-  const concurrency = runtime.concurrency();
   const rotationAllowed = runtime.quotaRotation();
   const maxRotationsByAccounts = Math.max(1, Math.min(VISION_MAX_KEY_ROTATIONS, runtime.accountCount()));
   const attempts: VisionAttempt[] = [];
@@ -291,7 +290,7 @@ export async function runVisionChain(options: {
           apiKey,
           body: { messages: [{ role: 'user', content: options.content }] },
           timeoutMs: options.timeoutMs,
-          signal: options.signal,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
         const described = runtime.describeKey?.(apiKey);
         const latency = Math.round(now() - started);
@@ -437,7 +436,7 @@ export async function runVisionChain(options: {
           rotated: rotation > 0,
         });
         lastError = message;
-        if (options.signal?.aborted === true) throw error;
+        if (options.signal?.aborted) throw error;
         break;
       } finally {
         release?.();

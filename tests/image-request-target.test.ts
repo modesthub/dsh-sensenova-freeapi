@@ -50,6 +50,23 @@ function validateTarget(target: Record<string, unknown> | undefined): void {
   checkedInteger(target['maxBytes'], 'Image request maxBytes');
 }
 
+/**
+ * 复刻存储层 0.3.0 的校验（`packages/attachment/attachment-local/src/request-image.ts`）。
+ *
+ * 0.3.0 把 `maxBytes` 拆成硬上限 `maxImageBytes` 与偏好目标 `imageTargetBytes`，
+ * 并额外校验后者不大于前者。缺字段即抛 ⇒ 带图请求会失败，且**纯文本测试发现不了**。
+ */
+function validateTargetV3(target: Record<string, unknown> | undefined): void {
+  if (target === undefined) throw new Error('Image request target is required.');
+  checkedInteger(target['width'], 'Image request width');
+  checkedInteger(target['height'], 'Image request height');
+  checkedInteger(target['maxImageBytes'], 'Image request maxImageBytes');
+  checkedInteger(target['imageTargetBytes'], 'Image request imageTargetBytes');
+  if ((target['imageTargetBytes'] as number) > (target['maxImageBytes'] as number)) {
+    throw new Error('Image request imageTargetBytes must not exceed maxImageBytes.');
+  }
+}
+
 /** 复刻存储层 0.1.5 的校验（旧形状 {maxPixels,maxBytes}）。 */
 function validateLegacyPolicy(policy: Record<string, unknown> | undefined): void {
   if (policy === undefined) throw new Error('Image request policy is required.');
@@ -58,7 +75,7 @@ function validateLegacyPolicy(policy: Record<string, unknown> | undefined): void
 }
 
 /** 记录收到的第二参数、并按给定版本校验的假附件服务。 */
-function fakeAttachments(mode: '0.1.6' | '0.1.5'): {
+function fakeAttachments(mode: '0.3.0' | '0.1.6' | '0.1.5'): {
   attachments: ImageAttachmentsLike;
   targets: Array<Record<string, unknown>>;
 } {
@@ -67,7 +84,8 @@ function fakeAttachments(mode: '0.1.6' | '0.1.5'): {
     async readImageRequest(ref: never, target: never) {
       const record = target as Record<string, unknown>;
       targets.push(record);
-      if (mode === '0.1.6') validateTarget(record);
+      if (mode === '0.3.0') validateTargetV3(record);
+      else if (mode === '0.1.6') validateTarget(record);
       else validateLegacyPolicy(record);
       return { mediaType: 'image/png', data: new Uint8Array([1, 2, 3]) };
     },
@@ -75,16 +93,19 @@ function fakeAttachments(mode: '0.1.6' | '0.1.5'): {
   return { attachments, targets };
 }
 
-// ── 护栏 1：默认形状在 0.1.5 与 0.1.6 上都能过校验 ──────────────────────────────
-test('requestImageTarget：同一份返回值同时满足 0.1.5 与 0.1.6 两种校验', () => {
+// ── 护栏 1：默认形状在 0.1.5 / 0.1.6 / 0.3.0 上都能过校验 ────────────────────────
+test('requestImageTarget：同一份返回值同时满足 0.1.5 / 0.1.6 / 0.3.0 三种校验', () => {
   const target = requestImageTarget({ width: 683, height: 76 });
   assert.ok('width' in target && 'height' in target, '必须带 0.1.6 的 width/height');
   assert.equal(target.width, 683);
   assert.equal(target.height, 76);
   assert.equal(target.maxBytes, 1024 * 1024);
   assert.equal(target.maxPixels, 2048 * 2048, '必须同时带 0.1.5 的 maxPixels');
+  assert.equal(target.maxImageBytes, 1024 * 1024, '必须带 0.3.0 的 maxImageBytes');
+  assert.equal(target.imageTargetBytes, 1024 * 1024, '必须带 0.3.0 的 imageTargetBytes');
   assert.doesNotThrow(() => validateTarget(target as unknown as Record<string, unknown>));
   assert.doesNotThrow(() => validateLegacyPolicy(target as unknown as Record<string, unknown>));
+  assert.doesNotThrow(() => validateTargetV3(target as unknown as Record<string, unknown>));
 });
 
 // ── 护栏 2：超预算图按 maxPixels 等比投影，且投影后仍是正整数 ────────────────────
@@ -113,8 +134,8 @@ test('requestImageTarget：尺寸异常时退回 1×1 而不抛错（丢模糊�
 });
 
 // ── 护栏 3：端到端 —— 真图必须作为 image_url 发出去 ────────────────────────────
-test('createResolveImage → 真图确实作为 image_url 进入请求体（0.1.6 契约）', async () => {
-  const { attachments, targets } = fakeAttachments('0.1.6');
+test('createResolveImage → 真图确实作为 image_url 进入请求体（0.3.0 契约）', async () => {
+  const { attachments, targets } = fakeAttachments('0.3.0');
   const bodies: Array<Record<string, unknown>> = [];
   const adapter = new SensenovaAdapter({
     options: () => CONNECTION,
@@ -163,7 +184,9 @@ test('createResolveImage → 真图确实作为 image_url 进入请求体（0.1.
   }
 
   assert.equal(targets.length, 1, '附件服务应被调用一次');
-  assert.doesNotThrow(() => validateTarget(targets[0]), '第二参数必须是 0.1.6 的 ImageRequestTarget');
+  assert.doesNotThrow(() => validateTargetV3(targets[0]), '第二参数必须是 0.3.0 的 ImageRequestTarget');
+  // 同时仍满足 0.1.6 的形状 ⇒ 降级到旧运行时不必回滚。
+  assert.doesNotThrow(() => validateTarget(targets[0]));
   assert.equal(targets[0]?.['width'], 593);
   assert.equal(targets[0]?.['height'], 143);
 

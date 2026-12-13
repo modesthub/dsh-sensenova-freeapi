@@ -165,22 +165,22 @@ export interface SenseNovaRateLimitEvent {
   // 再看 result —— 否则改完不知道是参数生效了，还是上游自己恢复了。
 
   /** 调度模式（`'fixed'` / `'adaptive'`）。未配置组调度时缺省。 */
-  schedMode?: string;
+  schedMode?: string | undefined;
   /** 固定模式下**配置的**组内 key 间等待（毫秒），不是实际睡眠时长。 */
-  schedKeyGapMs?: number;
+  schedKeyGapMs?: number | undefined;
   /** 固定模式下**配置的**组间定时（毫秒）= 每组最低占用时长。 */
-  schedGroupGapMs?: number;
+  schedGroupGapMs?: number | undefined;
   /**
    * 本次 attempt **实际**等待了多少毫秒（组内 keyGap 或组间补时）。
    *
    * 与 `schedKeyGapMs` 对照：配置 1000 而实际 998 属正常抖动；实际恒为 0 说明
    * 根本没走到等待分支（例如首把就成功，或走了别的分支）。
    */
-  schedWaitMs?: number;
+  schedWaitMs?: number | undefined;
   /** 本次是该组内的第几把 key（1 起）。用于验证「组内 1→2→3→4 顺序」。 */
-  schedStep?: number;
+  schedStep?: number | undefined;
   /** 组循环轮次（1 起；2026-11-02 新增）。全组耗尽后进第 2 轮，两轮全败才抛宿主。 */
-  schedRound?: number;
+  schedRound?: number | undefined;
 
   // ── 视觉调用标识（2026-11-02）────────────────────────────────────────────
   //

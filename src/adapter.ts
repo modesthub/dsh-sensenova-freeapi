@@ -24,6 +24,7 @@ import {
 } from '@deepseek-ai/dsh-llm';
 import { ToolCallId } from './brand.ts';
 import type {
+  BuiltinLlmFailureCode,
   ContentBlock,
   FinishReason,
   GenerateOptions,
@@ -40,7 +41,12 @@ import type {
   ToolCallBlock,
 } from '@deepseek-ai/dsh-llm';
 import { parseRetryAfterMs } from './accounts.ts';
-import { DEFAULT_QUEUE_TIMEOUT_MS, KeyedConcurrencyGate, type Release } from './concurrency.ts';
+import {
+  DEFAULT_QUEUE_TIMEOUT_MS,
+  KeyedConcurrencyGate,
+  normalizeConcurrencyLimit,
+  type Release,
+} from './concurrency.ts';
 import {
   extractErrorCode,
   fingerprint,
@@ -201,6 +207,19 @@ export const KNOWN_UNROUTABLE_MODELS: ReadonlySet<string> = new Set([
 ]);
 /** 明确的模型不可用错误码（不在默认可重试集合内，故不触发 provider 重试）。 */
 const MODEL_NOT_FOUND_CODE = 'MODEL_NOT_FOUND';
+
+/**
+ * 把本插件的自有失败码交给 `LlmError`。
+ *
+ * DSH 0.3.0 起 `LlmError` 的第二个参数在类型上收紧为 `BuiltinLlmFailureCode`
+ * （内置码联合 |= `HTTP_${number}`），但运行时只是原样保存字符串。本插件用
+ * `PROVIDER_PROTOCOL_ERROR` / `PROVIDER_HTTP_ERROR` / `MODEL_NOT_FOUND` 三个自有码
+ * 做错误日志分类与重试分流（见 `error-log.ts`），映射到内置码会静默改变重试行为，
+ * 因此只在类型层断言，不改变实际码值。
+ * @param code - 本插件定义的失败码。
+ * @returns 同一个字符串，仅满足 `LlmError` 的静态签名。
+ */
+const failureCode = (code: string): BuiltinLlmFailureCode => code as BuiltinLlmFailureCode;
 /**
  * 模型 id → 标准显示名的显式品牌映射。
  *
@@ -563,6 +582,22 @@ export interface ImageRequestTargetLike {
 }
 
 /**
+ * 0.3.0 的每请求图片目标形状（`ImageRequestTarget`）。
+ *
+ * 🔴 **0.3.0 的破坏性变更点**：`maxBytes` 拆成两个字段 ——
+ * `maxImageBytes`（硬上限，成功结果永不超它）与 `imageTargetBytes`（偏好目标，
+ * 超过它只会重编码、不降分辨率）。存储层用 `checkedInteger(target.maxImageBytes)`
+ * 与 `checkedInteger(target.imageTargetBytes)` 强校验，缺字段必然抛错
+ * （`packages/attachment/attachment-local/src/request-image.ts`）。
+ */
+export interface ImageRequestTargetV3Like {
+  width: number;
+  height: number;
+  maxImageBytes: number;
+  imageTargetBytes: number;
+}
+
+/**
  * 默认图片预算（对齐 DSH llm-pi-ai 默认：2048² 像素 / 1MB 编码目标）。
  *
  * 2026-09-17：此前 adapter.ts 与 index.ts 各写了一份字面量（值相同），
@@ -572,9 +607,10 @@ export interface ImageRequestTargetLike {
 export const DEFAULT_IMAGE_POLICY: ImageRequestPolicyLike = { maxPixels: 2048 * 2048, maxBytes: 1024 * 1024 };
 
 /**
- * 由图片自身尺寸求出请求目标，并**同时带上 0.1.5 的 `maxPixels`** ⇒ 同一份返回值
- * 在 0.1.5（读 `maxPixels`/`maxBytes`）与 0.1.6（读 `width`/`height`/`maxBytes`）上
- * 都能通过校验，降级回 0.1.5 不必回滚本文件。
+ * 由图片自身尺寸求出请求目标，并**同时带上三代字段** ⇒ 同一份返回值在
+ * 0.1.5（读 `maxPixels`/`maxBytes`）、0.1.6（读 `width`/`height`/`maxBytes`）
+ * 与 0.3.0（读 `width`/`height`/`maxImageBytes`/`imageTargetBytes`）上都能通过校验，
+ * 降级回旧版本不必回滚本文件。
  *
  * 尺寸投影刻意复刻 harness `@deepseek-ai/dsh-attachment` 的 `requestImageDimensions()`
  * （`packages/attachment/attachment/src/request-projection.ts`）：按 `maxPixels` 等比
@@ -584,20 +620,33 @@ export const DEFAULT_IMAGE_POLICY: ImageRequestPolicyLike = { maxPixels: 2048 * 
  * @param ref - 持久化图片引用（至少含 `width`/`height`）。
  * @param maxPixels - 像素总量预算；缺省 `DEFAULT_IMAGE_POLICY.maxPixels`。
  * @param maxBytes - 编码字节目标；缺省 `DEFAULT_IMAGE_POLICY.maxBytes`。
- * @returns 0.1.6 形状 + `maxPixels` 兼容字段。
+ * @returns 0.3.0 形状 + `maxBytes`/`maxPixels` 兼容字段。
  */
 export function requestImageTarget(
   ref: Pick<ImageAttachmentRefLike, 'width' | 'height'>,
   maxPixels: number = DEFAULT_IMAGE_POLICY.maxPixels,
   maxBytes: number = DEFAULT_IMAGE_POLICY.maxBytes,
-): ImageRequestTargetLike & { maxPixels: number } {
+): ImageRequestTargetLike & ImageRequestTargetV3Like & { maxPixels: number } {
   const { width, height } = ref;
+  /**
+   * 同一份返回值携带三代字段：0.1.5 读 `maxPixels`/`maxBytes`，0.1.6 读
+   * `width`/`height`/`maxBytes`，0.3.0 读 `width`/`height`/`maxImageBytes`/`imageTargetBytes`。
+   * 偏好目标取与硬上限相同 ⇒ 不额外压缩，只做尺寸投影。
+   */
+  const target = (targetWidth: number, targetHeight: number) => ({
+    width: targetWidth,
+    height: targetHeight,
+    maxBytes,
+    maxPixels,
+    maxImageBytes: maxBytes,
+    imageTargetBytes: maxBytes,
+  });
   // 尺寸异常（缺字段/非正）时退回 1×1 的正整数目标：宁可变糊，也不要因校验抛错丢掉整张图。
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    return { width: 1, height: 1, maxBytes, maxPixels };
+    return target(1, 1);
   }
   const scale = Math.min(1, Math.sqrt(maxPixels / (width * height)));
-  if (scale === 1) return { width, height, maxBytes, maxPixels };
+  if (scale === 1) return target(width, height);
   if (width >= height) {
     let projectedWidth = Math.max(1, Math.floor(width * scale));
     let projectedHeight = Math.max(1, Math.round((projectedWidth * height) / width));
@@ -605,7 +654,7 @@ export function requestImageTarget(
       projectedWidth -= 1;
       projectedHeight = Math.max(1, Math.round((projectedWidth * height) / width));
     }
-    return { width: projectedWidth, height: projectedHeight, maxBytes, maxPixels };
+    return target(projectedWidth, projectedHeight);
   }
   let projectedHeight = Math.max(1, Math.floor(height * scale));
   let projectedWidth = Math.max(1, Math.round((projectedHeight * width) / height));
@@ -613,7 +662,7 @@ export function requestImageTarget(
     projectedHeight -= 1;
     projectedWidth = Math.max(1, Math.round((projectedHeight * width) / height));
   }
-  return { width: projectedWidth, height: projectedHeight, maxBytes, maxPixels };
+  return target(projectedWidth, projectedHeight);
 }
 
 /** DSH 持久化图片引用的最小结构（对齐 @deepseek-ai/dsh-attachment 的 ImageAttachmentRef）。 */
@@ -629,7 +678,8 @@ export interface ImageAttachmentRefLike {
 /**
  * 附件服务的图片读取子集（对齐 DSH `AttachmentStore.readImageRequest`）。
  *
- * ⚠️ 第二参数刻意写成**双形状可选**（0.1.5 的 `maxPixels` + 0.1.6 的 `width`/`height`）。
+ * ⚠️ 第二参数刻意写成**三代形状可选**（0.1.5 的 `maxPixels` + 0.1.6 的 `width`/`height`/`maxBytes`
+ * + 0.3.0 的 `maxImageBytes`/`imageTargetBytes`）。
  * 本文件不 import `@deepseek-ai/dsh-attachment` 的类型（避免新增包依赖）⇒
  * **上游契约漂移 `tsc` 完全看不见**：2026-09-20 的读图全线失效就是这样漏过去的
  * （详见 `requestImageTarget` 注释）。改这里时**必须人工比对**上游 `types.ts`。
@@ -637,7 +687,10 @@ export interface ImageAttachmentRefLike {
 export interface ImageAttachmentsLike {
   readImageRequest(
     ref: ImageAttachmentRefLike,
-    target: Partial<ImageRequestPolicyLike> & Partial<ImageRequestTargetLike> & { maxBytes: number },
+    target: Partial<ImageRequestPolicyLike>
+      & Partial<ImageRequestTargetLike>
+      & Partial<ImageRequestTargetV3Like>
+      & { maxBytes: number },
     signal?: AbortSignal,
   ): Promise<{ mediaType: string; data: Uint8Array }>;
 }
@@ -1065,7 +1118,7 @@ function reasoningInfoFrom(raw: Record<string, unknown>, modelId: string): LlmMo
 /** 解析 OpenAI 模型目录为目录条目；应用自动过滤与手动 include/exclude 覆盖。 */
 function parseCatalog(value: unknown, failedModels: ReadonlySet<string>, selection: ModelSelection): CatalogEntry[] {
   if (!isRecord(value) || !Array.isArray(value.data)) {
-    throw new LlmError('llm-sensenova: unexpected models response shape', 'PROVIDER_PROTOCOL_ERROR');
+    throw new LlmError('llm-sensenova: unexpected models response shape', failureCode('PROVIDER_PROTOCOL_ERROR'));
   }
   const include = new Set(selection.include);
   const exclude = new Set(selection.exclude);
@@ -1910,7 +1963,7 @@ function httpError(status: number, errText: string, retryAfterMs: number | undef
   if (status === 404 && isModelNotFoundText(errText)) {
     return new LlmError(
       'llm-sensenova: SenseNova model is not routable — the model id is no longer served；SenseNova 模型不可路由：该模型 id 已下线',
-      MODEL_NOT_FOUND_CODE,
+      failureCode(MODEL_NOT_FOUND_CODE),
       { status: 404 },
     );
   }
@@ -1969,7 +2022,7 @@ function httpError(status: number, errText: string, retryAfterMs: number | undef
       ...(providerRetryAfterMs !== undefined ? { providerRetryAfterMs } : {}),
     });
   }
-  return new LlmError(`llm-sensenova: SenseNova API error ${status}: ${errText.slice(0, 500)}`, 'PROVIDER_HTTP_ERROR', { status });
+  return new LlmError(`llm-sensenova: SenseNova API error ${status}: ${errText.slice(0, 500)}`, failureCode('PROVIDER_HTTP_ERROR'), { status });
 }
 
 /** SenseNova（OpenAI 兼容）适配器。 */
@@ -2066,7 +2119,7 @@ export class SensenovaAdapter extends LlmAdapter {
       throw new LlmError('llm-sensenova: SenseNova API rejected the API key (401)', 'INVALID_CREDENTIAL', { status: 401 });
     }
     if (!response.ok) {
-      throw new LlmError(`llm-sensenova: models endpoint returned HTTP ${response.status}`, 'PROVIDER_HTTP_ERROR', { status: response.status });
+      throw new LlmError(`llm-sensenova: models endpoint returned HTTP ${response.status}`, failureCode('PROVIDER_HTTP_ERROR'), { status: response.status });
     }
     const parsed: unknown = await response.json();
     // 以新快照原子替换缓存（保留失败标记），避免 listModels 新目录与 resolveModel 旧能力不一致。
@@ -2123,7 +2176,9 @@ export class SensenovaAdapter extends LlmAdapter {
     const l2Params = l2ParamsFor(options.model, connection.requestParams ?? {});
     const body = JSON.stringify(buildOpenAiBody(options, imageData, l2Params));
     const tried = new Set<string>();
-    const limit = connection.concurrency;
+    // 未配置并发上限时归一化为 1（与 `KeyedConcurrencyGate.acquire` 的归一化一致）；
+    // 否则下方 `Math.max(groupInfo.capacity, undefined)` 会得到 NaN，组容量静默退化成 1。
+    const limit = normalizeConcurrencyLimit(connection.concurrency);
     // 三段超时（design D4/D6，2026-09-04 实测）：生产用常量，测试可注入小值。
     const connectMs = this.deps.timeouts?.connectMs ?? CONNECT_TIMEOUT_MS;
     const streamIdleMs = this.deps.timeouts?.streamIdleMs ?? STREAM_IDLE_TIMEOUT_MS;
@@ -2786,10 +2841,10 @@ export class SensenovaAdapter extends LlmAdapter {
 
       if (response === undefined) {
         // 不可达：循环要么 break（成功）要么 throw；仅用于满足明确赋值分析。
-        throw new LlmError('llm-sensenova: SenseNova API returned no response', 'PROVIDER_PROTOCOL_ERROR');
+        throw new LlmError('llm-sensenova: SenseNova API returned no response', failureCode('PROVIDER_PROTOCOL_ERROR'));
       }
       if (response.body === null) {
-        throw new LlmError('llm-sensenova: SenseNova API returned no response body', 'PROVIDER_PROTOCOL_ERROR');
+        throw new LlmError('llm-sensenova: SenseNova API returned no response body', failureCode('PROVIDER_PROTOCOL_ERROR'));
       }
       yield* parseOpenAiSse(response.body, options.signal, streamIdleMs);
     } finally {
@@ -2808,4 +2863,3 @@ export class SensenovaAdapter extends LlmAdapter {
     }
   }
 }
-

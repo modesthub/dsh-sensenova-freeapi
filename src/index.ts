@@ -26,8 +26,8 @@ import type {} from '@deepseek-ai/dsh-settings';
 // 依赖（本插件的 peerDependencies 里刻意没有它，避免在缺该包的 harness 上加载失败）。
 import type {} from '@deepseek-ai/dsh-client-connection';
 import {
+  INVALID_CREDENTIAL_CODE,
   LlmError,
-  assertUsableApiKey,
   attributionHeaders,
   resolveRetryPolicy,
 } from '@deepseek-ai/dsh-llm';
@@ -36,7 +36,7 @@ import type {
   ResolvedRetryPolicy,
   RetryPolicyConfig,
 } from '@deepseek-ai/dsh-llm';
-import { credentialRef, isCredentialRefName } from '@deepseek-ai/dsh-credentials';
+import { credentialRef, isCredentialRefName, normalizeApiKey } from '@deepseek-ai/dsh-credentials';
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment';
 import { SensenovaAccountPool, type AccountSlot, type ResolvedAccount } from './accounts.ts';
 import {
@@ -75,7 +75,7 @@ import {
   type ResolvedVisionOptions,
   type VisionConfig,
 } from './vision/config.ts';
-import { runVisionChain, type VisionRuntime } from './vision/request.ts';
+import type { VisionRuntime } from './vision/request.ts';
 import { describeImageTool, describeImagesTool, visionChatTool } from './vision/tools.ts';
 import { installVisionBridge } from './vision/bridge.ts';
 import { ERROR_LOG_ROUTE, handleErrorLogHttp } from './error-log-api.ts';
@@ -93,6 +93,33 @@ export { SensenovaAdapter, DOCUMENTED_VISION_MODELS, DOCUMENTED_TEXT_ONLY_MODELS
 
 export const name = 'llm-sensenova';
 export const inject: string[] = ['llm'];
+
+/**
+ * 判定一把已解析的 API key 能否放进 HTTP 头。
+ *
+ * DSH 0.3.0 起 `@deepseek-ai/dsh-llm` 不再导出 `assertUsableApiKey`（见 DSH 升级指南
+ * `v0.2.2-rc.3/deepseek-request-auth`）：判定本身迁到 `@deepseek-ai/dsh-credentials` 的
+ * `normalizeApiKey`，诊断文案与错误码则由消费方自己给出。
+ *
+ * 保留同名同签名，是为了让两处调用点（`resolveApiKey` 的兜底分支与轮换分支）不必改动。
+ * @param raw - 凭据服务或启动环境解析出的原始值。
+ * @param pkg - 诊断信息里的插件名。
+ * @param ref - 凭据引用名，用于指引用户改哪一项。
+ * @returns 去掉首尾空白后的可用 key。
+ * @throws LlmError `INVALID_CREDENTIAL_CODE`：值为空，或含 HTTP 头无法携带的字符。
+ */
+function assertUsableApiKey(raw: string, pkg: string, ref: string): string {
+  const checked = normalizeApiKey(raw);
+  if (checked.ok) return checked.value;
+  throw new LlmError(
+    checked.reason === 'empty'
+      ? `${pkg}: the API key resolved from ${ref} is blank; set ${ref} to the raw key`
+        + ' (the web Models page writes it) or export it in the launching environment'
+      : `${pkg}: the API key resolved from ${ref} contains characters no HTTP header can carry;`
+        + ` set ${ref} to the raw key alone (the web Models page writes it)`,
+    INVALID_CREDENTIAL_CODE,
+  );
+}
 
 /** 复用的空集合：`rotateApiKey` 在无 exclude 时不必每次分配。 */
 const EMPTY_KEY_SET: ReadonlySet<string> = new Set<string>();
