@@ -1,6 +1,6 @@
 {
   "name": "dsh-sensenova-freeapi",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Unofficial DeepSeek Harness LLM provider plugin for SenseNova (OpenAI-compatible). Registers the 'sensenova' provider route with multi-account API-key rotation, a Models-page card, and a live model catalog.",
   "type": "module",
   "main": "./lib/index.js",
@@ -45,7 +45,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.4.0-rc.1"
   },
   "publishConfig": {
     "access": "public"
@@ -53,20 +53,20 @@
   "license": "MIT",
   "peerDependencies": {},
   "devDependencies": {
-    "@deepseek-ai/cordis": ">=4.2.0",
-    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-api-remotes": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-locale": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-settings": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-launch-environment": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-settings": ">=0.3.0-rc.1",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1",
-    "@deepseek-ai/schemastery": ">=3.20.0",
+    "@deepseek-ai/cordis": ">=4.3.0",
+    "@deepseek-ai/dsh-agent": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-api-remotes": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-attachment": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-locale": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-settings": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-credentials": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-launch-environment": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-settings": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
+    "@deepseek-ai/schemastery": ">=3.21.0",
     "@types/node": ">=22.0.0",
     "@types/react": "~19.3",
     "react": ">=19.3.1",

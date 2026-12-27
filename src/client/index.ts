@@ -446,7 +446,9 @@ export function apply(ctx: ClientContextLike): void {
     applyClientSurfaces(ctx, legacy);
     return;
   }
-  ctx.inject(['remote.credentials'], (remoteCtx) => {
+  // DSH 0.4.0：Cordis 关联服务键改用 `:` 分隔（`remote.<namespace>` → `remote:<namespace>`，
+  // 见升级指南 v0.4.0-alpha.1/cordis-associate-colon）。`ctx.remote.credentials` 的属性访问不变。
+  ctx.inject(['remote:credentials'], (remoteCtx) => {
     applyClientSurfaces(remoteCtx, remoteCtx.remote.credentials);
   });
 }
