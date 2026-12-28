@@ -125,6 +125,24 @@ test('requestImageTarget：小图不放大', () => {
   assert.deepEqual([target.width, target.height], [593, 143]);
 });
 
+test('imageRequestTarget：宿主 0.4.0 的每请求图片目标与插件 requestImageTarget 一致', () => {
+  // CUA 截图等宿主侧路径走 llm.imageRequestTarget(provider, model, image)；
+  // 不覆盖时落到 LlmAdapter 默认实现（原尺寸/原字节），不经过插件的 2048²/1MB 预算。
+  const adapter = new SensenovaAdapter({
+    options: () => CONNECTION,
+    resolveApiKey: async () => 'key-1',
+  });
+  const image = { attachmentId: 'sha256:test', mediaType: 'image/png', bytes: 50_000, width: 4000, height: 3000 };
+  const target = adapter.imageRequestTarget('sensenova', 'deepseek-flash', image as never);
+  const expected = requestImageTarget({ width: 4000, height: 3000 });
+  assert.equal(target.width, expected.width);
+  assert.equal(target.height, expected.height);
+  assert.equal(target.maxImageBytes, 1024 * 1024);
+  assert.equal(target.imageTargetBytes, 1024 * 1024);
+  assert.ok(target.width * target.height <= 2048 * 2048, '必须沿用插件的像素预算');
+  assert.doesNotThrow(() => validateTargetV3(target as unknown as Record<string, unknown>));
+});
+
 test('requestImageTarget：尺寸异常时退回 1×1 而不抛错（丢模糊图 < 丢整张图）', () => {
   for (const bad of [{ width: 0, height: 10 }, { width: 10, height: -1 }]) {
     const target = requestImageTarget(bad);

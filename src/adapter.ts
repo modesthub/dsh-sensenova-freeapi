@@ -23,6 +23,7 @@ import {
   resolveRetryPolicy,
 } from '@deepseek-ai/dsh-llm';
 import { ToolCallId } from './brand.ts';
+import type { ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment';
 import type {
   BuiltinLlmFailureCode,
   ContentBlock,
@@ -396,7 +397,10 @@ export interface SensenovaTimeouts {
  */
 // 2026-11-03：新增 sensenova-6.8-flash —— 文档明确「图像输入（公网 URL / Base64）」，
 // 与 6.8-flash-lite 同为多模态（DIFF-vs-20261021.md 新章节）。
-export const DOCUMENTED_VISION_MODELS = new Set(['kimi-k3', 'sensenova-6.8-flash-lite', 'sensenova-6.8-flash', 'deepseek-flash']);
+// 2026-12-27：新增 sensenova-6.9-flash —— 实时 /v1/models 实测 input_modalities=["text","image"]。
+// 不在表里时，目录尚未拉取（冷目录）的 resolveModel 会误判为 text-only ⇒ 宿主拒收贴图
+// 或把图片投影成占位文本；登记后与 6.8-flash 一样冷目录也报 image。
+export const DOCUMENTED_VISION_MODELS = new Set(['kimi-k3', 'sensenova-6.8-flash-lite', 'sensenova-6.8-flash', 'sensenova-6.9-flash', 'deepseek-flash']);
 
 /**
  * 文档确认**没有**视觉能力的模型（**不得**进入 `DOCUMENTED_VISION_MODELS`）。
@@ -854,22 +858,30 @@ function displayNameFor(id: string): string {
 }
 
 /**
- * 展平一条 tool 消息的内容为纯文本（OpenAI `role:"tool"` 的 content 是字符串）。
+ * 拆出一条消息的文本与图片，供 OpenAI 多模态 content 数组使用（user 与 tool 共用）。
  *
- * ⚠️ **0.1.7 起不再需要递归**：`ToolResultBlock`（`type: 'tool-result'`）已从
- * `ContentBlockMap` 中移除，工具结果改为**一等消息** `ToolResultMessage`
- * （`role: 'tool'`）。也就是说内容块不再嵌套工具结果，没有可递归的层级。
+ * 0.4.0 的 read_image / document_render / CUA 截图都把 image 块放在 `role:'tool'`
+ * 的一等消息 content 里；旧实现只把 tool 结果拼成纯文本字符串，非 offload 图被静默
+ * 丢弃（模型只能看到摘要文字，读不到像素）。这里统一处理：非 offload 图按附件 id
+ * 从 imageData 取 data URL；offloaded 图不发字节，按 0.1.6 契约并入占位文本。
  */
-function toolResultText(blocks: readonly ContentBlock[]): string {
-  return blocks
-    .map((block) => {
-      if (block.type === 'text') return block.text;
-      // 工具结果里的图片本来只投影为文本；被 offload 的那些必须留下占位文本，
-      // 否则模型完全不知道这里曾有图（0.1.6 契约）。
-      if (block.type === 'image' && isOffloadedImage(block)) return offloadedImageText(block.attachment);
-      return '';
-    })
-    .join('');
+function openAiMessageParts(
+  message: RequestMessage,
+  imageData: ReadonlyMap<string, string>,
+): { images: string[]; text: string } {
+  const images: string[] = [];
+  const omitted: string[] = [];
+  for (const block of message.content) {
+    if (block.type !== 'image') continue;
+    if (isOffloadedImage(block)) {
+      omitted.push(offloadedImageText(block.attachment));
+      continue;
+    }
+    const url = imageData.get(block.attachment.attachmentId);
+    if (url !== undefined) images.push(url);
+  }
+  const text = [flattenText(message), ...omitted].filter((part) => part !== '').join('\n');
+  return { images, text };
 }
 
 /** 拼出某条消息的可见文本（`RequestMessage` 含无身份的 `RequestUserInput`，两者都有 `content`）。 */
@@ -1182,10 +1194,18 @@ function toOpenAiMessages(options: GenerateOptions, imageData: ReadonlyMap<strin
     if (message.role === 'tool') {
       const remappedId = toolCallIdRemap.get(message.toolCallId);
       if (remappedId === undefined) continue;
+      const { images, text } = openAiMessageParts(message, imageData);
       messages.push({
         role: 'tool',
         tool_call_id: remappedId,
-        content: toolResultText(message.content) || '(no output)',
+        // 有图时 content 必须是 OpenAI 多模态数组（SenseNova 实测 4 个视觉模型都接受
+        // role:'tool' + image_url；只发文字会让工具看图的模型拿不到像素）。
+        content: images.length > 0
+          ? [
+              ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
+              ...(text !== '' ? [{ type: 'text', text }] : []),
+            ]
+          : text || '(no output)',
       });
       continue;
     }
@@ -1214,21 +1234,7 @@ function toOpenAiMessages(options: GenerateOptions, imageData: ReadonlyMap<strin
     }
     // 余下只有 user 角色：文本 + 图片（工具结果已在上面 `role === 'tool'` 分支处理，
     // 0.1.7 起不再嵌在 user content 里）。
-    const text = flattenText(message);
-    const images: string[] = [];
-    const omitted: string[] = [];
-    for (const block of message.content) {
-      if (block.type !== 'image') continue;
-      // offload 掉的图片：不发字节，改为占位文本（0.1.6 契约，见 collectImageRefs 注释）。
-      if (isOffloadedImage(block)) {
-        omitted.push(offloadedImageText(block.attachment));
-        continue;
-      }
-      const url = imageData.get(block.attachment.attachmentId);
-      if (url !== undefined) images.push(url);
-    }
-    // 占位文本并入正文（追加在可见文本之后）。
-    const bodyText = [text, ...omitted].filter((part) => part !== '').join('\n');
+    const { images, text: bodyText } = openAiMessageParts(message, imageData);
     if (images.length > 0) {
       // 有图必须发 content 数组（kimi-k3 强制要求）；图片在前、文本在后（官方示例顺序）。
       messages.push({
@@ -2097,6 +2103,26 @@ export class SensenovaAdapter extends LlmAdapter {
     // 📌 调参入口：设置 → SenseNova → 高级选项 → 重试策略。改完保存即生效
     // （onChange → replace），**不需要重建 lib 或重启 web**——这正是 W1 的目的。
     return this.deps.options().retryPolicy ?? FALLBACK_RETRY_POLICY;
+  }
+
+  /**
+   * 宿主 0.4.0 起会向 adapter 询问每请求图片目标（CUA 截图等宿主侧图片准备直接调用
+   * `llm.imageRequestTarget()`）。此前只有插件自己的 `createResolveImage` 用
+   * `requestImageTarget`，宿主调用方拿到的是 LlmAdapter 默认实现（原尺寸/原字节，
+   * 不走插件 2048² 像素上限与 1MB 字节预算）。覆盖后两条路径产出同一份目标。
+   */
+  override imageRequestTarget(
+    _provider: string,
+    _model: string,
+    image: ImageAttachmentRef,
+  ): ImageRequestTarget {
+    const target = requestImageTarget(image);
+    return {
+      width: target.width,
+      height: target.height,
+      maxImageBytes: target.maxImageBytes,
+      imageTargetBytes: target.imageTargetBytes,
+    };
   }
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {

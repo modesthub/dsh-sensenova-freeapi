@@ -107,6 +107,12 @@ test('能力修正：目录未加载时 sensenova-6.8-flash-lite 兜底仍含 im
   );
 });
 
+test('能力修正：目录未加载时 sensenova-6.9-flash 兜底含 image（2026-12-27 实时目录确认视觉）', async () => {
+  const { adapter } = capturingAdapter();
+  const info = await adapter.resolveModel('sensenova', 'sensenova-6.9-flash');
+  assert.deepEqual([...info.inputModalities], ['text', 'image']);
+});
+
 test('能力修正：目录声明含 image 时不会重复添加', async () => {
   const { adapter } = capturingAdapter({
     data: [{ id: 'sensenova-6.8-flash-lite', output_modalities: ['text'], input_modalities: ['text', 'image'] }],
@@ -152,6 +158,59 @@ test('图片序列化：带图 user 消息 → content 数组 + image_url Data-U
   const second = content[1] as unknown as { type: string; text: string };
   assert.equal(second.type, 'text');
   assert.equal(second.text, 'What color?');
+});
+
+test('图片序列化：tool 消息里的真实图片 → content 数组 + image_url Data-URL', async () => {
+  // read_image / document_render / CUA 截图都是 output.render 返回 [text, image] 的工具，
+  // 工具结果是一等 role:'tool' 消息。旧实现只把它拼成纯文本 ⇒ 模型只能看到摘要文字；
+  // 本用例锁死非 offload 工具图必须进入 image_url（SenseNova 4 个视觉模型实测接受该形状）。
+  const bytes = new Uint8Array([7, 8, 9]);
+  const { adapter, bodies } = capturingAdapter({
+    resolveImage: async (ref) => (ref.attachmentId === 'att-tool-real'
+      ? { mediaType: 'image/png', data: bytes }
+      : undefined),
+  });
+  await drain(adapter, {
+    provider: 'sensenova',
+    model: 'deepseek-flash',
+    messages: [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'tc-1', name: 'read_image', arguments: '{}' }] } as never,
+      {
+        role: 'tool',
+        toolCallId: 'tc-1',
+        content: [
+          { type: 'text', text: 'Read image x.png' },
+          { type: 'image', attachment: { attachmentId: 'att-tool-real', mediaType: 'image/png', bytes: 3, width: 8, height: 8 } },
+        ],
+      } as never,
+    ],
+  });
+
+  const messages = bodies[0]?.['messages'] as Array<Record<string, unknown>>;
+  const tool = messages.find((message) => message['role'] === 'tool');
+  assert.ok(tool !== undefined, '应产出 role:"tool" 消息');
+  assert.ok(Array.isArray(tool['content']), 'tool 带图时 content 应为数组');
+  const parts = tool['content'] as Array<Record<string, unknown>>;
+  const image = parts.find((part) => part['type'] === 'image_url') as { image_url?: { url?: string } } | undefined;
+  assert.ok(image !== undefined, 'tool 结果图片必须作为 image_url 发出（静默丢图会让此断言失败）');
+  assert.equal(image.image_url?.url, `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`);
+  const text = parts.find((part) => part['type'] === 'text') as { text?: string } | undefined;
+  assert.equal(text?.text, 'Read image x.png');
+});
+
+test('纯文本 tool 消息不回归：content 仍为字符串', async () => {
+  const { adapter, bodies } = capturingAdapter();
+  await drain(adapter, {
+    provider: 'sensenova',
+    model: 'deepseek-flash',
+    messages: [
+      { role: 'assistant', content: [{ type: 'tool-call', id: 'tc-2', name: 'pwsh', arguments: '{}' }] } as never,
+      { role: 'tool', toolCallId: 'tc-2', content: [{ type: 'text', text: 'done' }] } as never,
+    ],
+  });
+  const messages = bodies[0]?.['messages'] as Array<Record<string, unknown>>;
+  const tool = messages.find((message) => message['role'] === 'tool');
+  assert.equal(tool?.['content'], 'done');
 });
 
 test('无图消息不回归：content 仍为字符串', async () => {

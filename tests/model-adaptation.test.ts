@@ -106,8 +106,8 @@ test('请求体：L2 参数并入且不覆盖宿主显式字段（reasoning_effo
 
 // ── 静态事实表的一致性护栏 ─────────────────────────────────────────────────
 
-test('视觉白名单：四个视觉模型在列，两个纯文本模型不在列', () => {
-  for (const id of ['sensenova-6.8-flash-lite', 'sensenova-6.8-flash', 'deepseek-flash', 'kimi-k3']) {
+test('视觉白名单：五个视觉模型在列，纯文本模型不在列', () => {
+  for (const id of ['sensenova-6.8-flash-lite', 'sensenova-6.8-flash', 'sensenova-6.9-flash', 'deepseek-flash', 'kimi-k3']) {
     assert.ok(DOCUMENTED_VISION_MODELS.has(id), id);
   }
   for (const id of ['deepseek-v4-flash', 'glm-5.2', 'glm-5.3']) {
